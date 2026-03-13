@@ -286,6 +286,11 @@ def get_weather(latitude: float, longitude: float) -> dict:
 # Pipeline tools
 # =========================
 
+WIKIPEDIA_HEADERS = {
+    "User-Agent": "MCPDemoServer/1.0 (contact: your-email@example.com)",
+    "Accept": "application/json",
+}
+
 @mcp.tool()
 def search(query: str, limit: int = 3) -> dict:
     log_tool("search", {"query": query, "limit": limit})
@@ -309,12 +314,16 @@ def search(query: str, limit: int = 3) -> dict:
         "srlimit": limit,
     }
 
-    response = requests.get(url, params=params, timeout=10)
+    response = requests.get(
+        url,
+        params=params,
+        headers=WIKIPEDIA_HEADERS,
+        timeout=10,
+    )
     response.raise_for_status()
     data = response.json()
 
     raw_items = data.get("query", {}).get("search", [])
-
     items = []
     snippets = []
 
@@ -324,23 +333,19 @@ def search(query: str, limit: int = 3) -> dict:
         snippet = re.sub(r"<.*?>", "", snippet_html)
         snippet = normalize_whitespace(snippet)
 
-        items.append(
-            {
-                "title": title,
-                "snippet": snippet,
-            }
-        )
+        items.append({
+            "title": title,
+            "snippet": snippet,
+        })
 
         if title or snippet:
             snippets.append(f"{title}. {snippet}")
-
-    combined_text = " ".join(snippets).strip()
 
     return {
         "query": query,
         "count": len(items),
         "items": items,
-        "text": combined_text,
+        "text": " ".join(snippets).strip(),
     }
 
 
