@@ -5,18 +5,26 @@ import json
 import threading
 import time
 import uuid
+import re
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+import time
+from fastapi import Request
 
 mcp = FastMCP("demo-server")
 
 DB_PATH = "scheduler.db"
 POLL_INTERVAL_SECONDS = 5
+OUTPUTS_DIR = Path("outputs")
 
 
 # =========================
 # Helpers
 # =========================
+
+def log_tool(name: str, payload: dict) -> None:
+    print(f"[tool] {name}: {json.dumps(payload, ensure_ascii=False)}")
 
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
@@ -27,7 +35,6 @@ def utc_now_iso() -> str:
 
 
 def parse_iso(dt: str) -> datetime:
-    # support trailing Z
     if dt.endswith("Z"):
         dt = dt[:-1] + "+00:00"
     return datetime.fromisoformat(dt)
@@ -80,6 +87,28 @@ def init_db() -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def ensure_outputs_dir() -> None:
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def normalize_whitespace(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def split_sentences(text: str) -> list[str]:
+    text = normalize_whitespace(text)
+    if not text:
+        return []
+    parts = re.split(r"(?<=[.!?])\s+", text)
+    return [p.strip() for p in parts if p.strip()]
+
+
+def safe_filename(name: str) -> str:
+    name = normalize_whitespace(name)
+    name = re.sub(r'[\\/*?:"<>|]', "_", name)
+    return name or "result.txt"
 
 
 def fetch_weather(latitude: float, longitude: float) -> dict:
@@ -202,7 +231,6 @@ def run_due_tasks_once() -> int:
                     ),
                 )
 
-                # even if failed, move next_run_at forward to avoid hot loop
                 next_run_at = (utc_now() + timedelta(minutes=interval_minutes)).isoformat()
                 conn.execute(
                     """
@@ -255,6 +283,116 @@ def get_weather(latitude: float, longitude: float) -> dict:
 
 
 # =========================
+# Pipeline tools
+# =========================
+
+@mcp.tool()
+def search(query: str, limit: int = 3) -> dict:
+    log_tool("search", {"query": query, "limit": limit})
+    """
+    Searches Wikipedia and returns text suitable for summarize/save_to_file pipeline.
+    """
+    query = normalize_whitespace(query)
+
+    if not query:
+        raise ValueError("query must not be empty")
+    if limit <= 0:
+        raise ValueError("limit must be > 0")
+
+    url = "https://en.wikipedia.org/w/api.php"
+    params = {
+        "action": "query",
+        "list": "search",
+        "srsearch": query,
+        "format": "json",
+        "utf8": 1,
+        "srlimit": limit,
+    }
+
+    response = requests.get(url, params=params, timeout=10)
+    response.raise_for_status()
+    data = response.json()
+
+    raw_items = data.get("query", {}).get("search", [])
+
+    items = []
+    snippets = []
+
+    for item in raw_items:
+        title = item.get("title", "")
+        snippet_html = item.get("snippet", "")
+        snippet = re.sub(r"<.*?>", "", snippet_html)
+        snippet = normalize_whitespace(snippet)
+
+        items.append(
+            {
+                "title": title,
+                "snippet": snippet,
+            }
+        )
+
+        if title or snippet:
+            snippets.append(f"{title}. {snippet}")
+
+    combined_text = " ".join(snippets).strip()
+
+    return {
+        "query": query,
+        "count": len(items),
+        "items": items,
+        "text": combined_text,
+    }
+
+
+@mcp.tool()
+def summarize(text: str, max_sentences: int = 3) -> dict:
+    log_tool("summarize", {"text": text, "max_sentences": max_sentences})
+    """
+    Creates a simple summary from the first N sentences.
+    """
+    text = normalize_whitespace(text)
+
+    if not text:
+        raise ValueError("text must not be empty")
+    if max_sentences <= 0:
+        raise ValueError("max_sentences must be > 0")
+
+    sentences = split_sentences(text)
+    summary_sentences = sentences[:max_sentences]
+    summary = " ".join(summary_sentences).strip()
+
+    if not summary:
+        summary = text[:300]
+
+    return {
+        "summary": summary,
+        "originalLength": len(text),
+        "summaryLength": len(summary),
+        "sentenceCount": len(sentences),
+        "usedSentences": len(summary_sentences),
+    }
+
+
+@mcp.tool()
+def save_to_file(filename: str, content: str) -> dict:
+    log_tool("save_to_file", {"filename": filename, "content": content})
+    """
+    Saves content to outputs/<filename>.
+    """
+    ensure_outputs_dir()
+
+    filename = safe_filename(filename)
+    path = OUTPUTS_DIR / filename
+    path.write_text(content, encoding="utf-8")
+
+    return {
+        "filename": filename,
+        "path": str(path.resolve()),
+        "bytesWritten": len(content.encode("utf-8")),
+    }
+
+
+# =========================
 # Scheduler tools
 # =========================
 
@@ -265,6 +403,7 @@ def create_weather_task(
     longitude: float,
     interval_minutes: int,
 ) -> dict:
+    log_tool("create_weather_task", {"title": title, "latitude": latitude, "longitude": longitude, "interval_minutes": interval_minutes})
     """
     Creates a periodic weather task.
     """
@@ -273,7 +412,7 @@ def create_weather_task(
 
     task_id = make_id("task")
     now = utc_now_iso()
-    next_run_at = now  # first run as soon as possible
+    next_run_at = now
 
     conn = get_conn()
     try:
@@ -314,9 +453,9 @@ def create_weather_task(
 
 @mcp.tool()
 def list_scheduled_tasks(status: Optional[str] = None) -> dict:
+    log_tool("list_scheduled_tasks", {})
     """
     Returns scheduled tasks.
-    status: optional filter, e.g. 'scheduled' or 'cancelled'
     """
     conn = get_conn()
     try:
@@ -364,6 +503,7 @@ def list_scheduled_tasks(status: Optional[str] = None) -> dict:
 
 @mcp.tool()
 def list_ready_task_results(limit: int = 50) -> dict:
+    log_tool("list_ready_task_results", {"limit": limit})
     """
     Returns results that are ready and not yet acknowledged by the client.
     """
@@ -403,6 +543,7 @@ def list_ready_task_results(limit: int = 50) -> dict:
 
 @mcp.tool()
 def ack_task_results(result_ids: list[str]) -> dict:
+    log_tool("ack_task_results", {})
     """
     Marks task results as delivered.
     """
@@ -429,6 +570,7 @@ def ack_task_results(result_ids: list[str]) -> dict:
 
 @mcp.tool()
 def cancel_scheduled_task(task_id: str) -> dict:
+    log_tool("cancel_scheduled_task", {"task_id": task_id})
     """
     Cancels a scheduled task.
     """
@@ -463,16 +605,32 @@ def cancel_scheduled_task(task_id: str) -> dict:
 
 @mcp.tool()
 def run_due_tasks() -> dict:
+    log_tool("run_due_tasks", {})
     """
     Debug/manual tool: runs due tasks immediately once.
-    Useful during development/testing.
     """
     executed = run_due_tasks_once()
     return {"executed": executed}
+    
+@mcp.tool()
+def delete_all_scheduled_tasks() -> dict:
+    log_tool("delete_all_scheduled_tasks", {})
+    conn = get_conn()
+    try:
+        deleted_results = conn.execute("DELETE FROM task_results").rowcount
+        deleted_tasks = conn.execute("DELETE FROM scheduled_tasks").rowcount
+        conn.commit()
+        return {
+            "deletedTasks": deleted_tasks,
+            "deletedResults": deleted_results,
+        }
+    finally:
+        conn.close()
 
 
 if __name__ == "__main__":
     init_db()
+    ensure_outputs_dir()
 
     scheduler_thread = threading.Thread(target=scheduler_loop, daemon=True)
     scheduler_thread.start()
