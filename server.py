@@ -11,6 +11,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 import time
 from fastapi import Request
+import uvicorn
+import argparse
 
 mcp = FastMCP("demo-server")
 
@@ -634,10 +636,30 @@ def delete_all_scheduled_tasks() -> dict:
 
 
 if __name__ == "__main__":
-    init_db()
-    ensure_outputs_dir()
+    parser = argparse.ArgumentParser(description="Run MCP server")
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Host to bind the server to"
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8000,
+        help="Port to bind the server to"
+    )
+    
+    parser.add_argument(
+        "--name",
+        default="mcp-server",
+    )
 
-    scheduler_thread = threading.Thread(target=scheduler_loop, daemon=True)
-    scheduler_thread.start()
+    args = parser.parse_args()
 
-    mcp.run(transport="streamable-http")
+    print(f"[{args.name}] starting on {args.host}:{args.port}")
+
+    uvicorn.run(
+        mcp.streamable_http_app(),
+        host=args.host,
+        port=args.port,
+    )
