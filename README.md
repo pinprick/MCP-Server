@@ -1,0 +1,65 @@
+# MCP Demo Server
+
+`mcp-demo/` — это Python MCP server на `FastMCP`, который приложение использует как источник tools.
+
+## Что здесь есть
+
+- demo-tools для поиска/суммаризации/сохранения в файл
+- scheduler/weather tools
+- project-context tools для iOS-проекта `APIClient`
+
+## Project-context tools
+
+Сейчас доступны:
+
+- `current_git_branch`
+  Возвращает текущую git-ветку проекта `APIClient`.
+- `list_project_files`
+  Возвращает список tracked-файлов репозитория `APIClient`.
+- `git_diff_summary`
+  Возвращает краткий `git status --short` и `git diff --stat` для `APIClient`.
+
+Важно: эти tools намеренно закреплены только за iOS-проектом `APIClient` и не работают по `rag` или `mcp-demo`.
+
+## Запуск через uv
+
+```bash
+cd /Users/pinprick/Documents/projects/AIChallenge/mcp-demo
+uv venv
+uv sync
+uv run python server.py --host 127.0.0.1 --port 8000 --name mcp-server
+```
+
+После запуска endpoint MCP:
+
+```text
+http://127.0.0.1:8000/mcp
+```
+
+## Проверка через curl
+
+Сначала выполните `initialize`, получите `Mcp-Session-Id`, затем:
+
+- `tools/list`
+- `tools/call` для `current_git_branch`
+- `tools/call` для `list_project_files`
+- `tools/call` для `git_diff_summary`
+
+## Проверка через Python
+
+```bash
+cd /Users/pinprick/Documents/projects/AIChallenge/mcp-demo
+uv run python - <<'PY'
+from server import current_git_branch, list_project_files, git_diff_summary
+
+print(current_git_branch())
+print(list_project_files(limit=5))
+print(git_diff_summary(max_lines=10))
+PY
+```
+
+## Где интегрируется в iOS-приложении
+
+- transport client: `APIClient/APIClient/MCPService.swift`
+- orchestrator: `APIClient/APIClient/MCPOrchestration.swift`
+- agent tool loop: `APIClient/APIClient/ChatAgent.swift`

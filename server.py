@@ -13,12 +13,15 @@ import time
 from fastapi import Request
 import uvicorn
 import argparse
+import subprocess
 
 mcp = FastMCP("demo-server")
 
 DB_PATH = "scheduler.db"
 POLL_INTERVAL_SECONDS = 5
 OUTPUTS_DIR = Path("outputs")
+WORKSPACE_ROOT = Path(__file__).resolve().parents[1]
+IOS_PROJECT_REPO = WORKSPACE_ROOT / "APIClient"
 
 
 # =========================
@@ -111,6 +114,26 @@ def safe_filename(name: str) -> str:
     name = normalize_whitespace(name)
     name = re.sub(r'[\\/*?:"<>|]', "_", name)
     return name or "result.txt"
+
+
+def resolve_repo_path(repo_path: Optional[str] = None) -> Path:
+    if repo_path:
+        raise ValueError("This MCP server is pinned to the APIClient iOS project and does not accept repo_path.")
+
+    if (IOS_PROJECT_REPO / ".git").exists():
+        return IOS_PROJECT_REPO
+
+    raise ValueError(f"Git repository for APIClient not found at {IOS_PROJECT_REPO}")
+
+
+def run_git(repo_path: Path, *args: str) -> str:
+    completed = subprocess.run(
+        ["git", "-C", str(repo_path), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return completed.stdout.strip()
 
 
 def fetch_weather(latitude: float, longitude: float) -> dict:
@@ -282,6 +305,59 @@ def get_weather(latitude: float, longitude: float) -> dict:
     Returns current weather for given coordinates.
     """
     return fetch_weather(latitude, longitude)
+
+
+@mcp.tool()
+def current_git_branch(repo_path: Optional[str] = None) -> dict:
+    """Returns the current git branch for the APIClient iOS project."""
+    log_tool("current_git_branch", {"repo_path": repo_path})
+    repo = resolve_repo_path(repo_path)
+    branch = run_git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    return {
+        "workspaceRoot": str(WORKSPACE_ROOT),
+        "repoPath": str(repo),
+        "repoName": repo.name,
+        "branch": branch,
+        "pinnedProject": "APIClient",
+    }
+
+
+@mcp.tool()
+def list_project_files(repo_path: Optional[str] = None, limit: int = 200) -> dict:
+    """Returns tracked project files for the APIClient iOS project."""
+    log_tool("list_project_files", {"repo_path": repo_path, "limit": limit})
+    if limit <= 0:
+        raise ValueError("limit must be > 0")
+
+    repo = resolve_repo_path(repo_path)
+    files = run_git(repo, "ls-files").splitlines()
+    return {
+        "repoPath": str(repo),
+        "count": len(files),
+        "files": files[:limit],
+        "truncated": len(files) > limit,
+    }
+
+
+@mcp.tool()
+def git_diff_summary(repo_path: Optional[str] = None, max_lines: int = 120) -> dict:
+    """Returns a compact git diff summary for the APIClient iOS project."""
+    log_tool("git_diff_summary", {"repo_path": repo_path, "max_lines": max_lines})
+    if max_lines <= 0:
+        raise ValueError("max_lines must be > 0")
+
+    repo = resolve_repo_path(repo_path)
+    branch = run_git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    status_lines = run_git(repo, "status", "--short").splitlines()
+    diff_stat = run_git(repo, "diff", "--stat") or ""
+    summary_lines = [line for line in diff_stat.splitlines() if line.strip()]
+    return {
+        "repoPath": str(repo),
+        "branch": branch,
+        "status": status_lines[:max_lines],
+        "diffStat": summary_lines[:max_lines],
+        "hasChanges": bool(status_lines or summary_lines),
+    }
 
 
 # =========================
