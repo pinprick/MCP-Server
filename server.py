@@ -136,6 +136,70 @@ def run_git(repo_path: Path, *args: str) -> str:
     return completed.stdout.strip()
 
 
+def run_git_allow_failure(repo_path: Path, *args: str) -> str:
+    completed = subprocess.run(
+        ["git", "-C", str(repo_path), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        return ""
+    return completed.stdout.strip()
+
+
+def git_status_entries(repo_path: Path) -> list[dict]:
+    lines = run_git_allow_failure(repo_path, "status", "--short").splitlines()
+    entries: list[dict] = []
+
+    for raw_line in lines:
+        if not raw_line.strip():
+            continue
+
+        status = raw_line[:2].strip() or "??"
+        path = raw_line[3:].strip()
+
+        if " -> " in path:
+            _, path = path.split(" -> ", 1)
+
+        entries.append(
+            {
+                "path": path,
+                "status": status,
+            }
+        )
+
+    return entries
+
+
+def safe_repo_relative_path(repo_path: Path, relative_path: str) -> Path:
+    trimmed = normalize_whitespace(relative_path)
+    if not trimmed:
+        raise ValueError("path must not be empty")
+
+    candidate = (repo_path / trimmed).resolve()
+    repo_root = repo_path.resolve()
+
+    try:
+        candidate.relative_to(repo_root)
+    except ValueError as exc:
+        raise ValueError("path must stay within the pinned repository") from exc
+
+    if not candidate.exists():
+        raise ValueError(f"file not found: {trimmed}")
+    if not candidate.is_file():
+        raise ValueError(f"path is not a file: {trimmed}")
+
+    return candidate
+
+
+def read_text_file(file_path: Path) -> str:
+    data = file_path.read_bytes()
+    if b"\x00" in data:
+        raise ValueError("binary files are not supported")
+    return data.decode("utf-8", errors="replace")
+
+
 def fetch_weather(latitude: float, longitude: float) -> dict:
     url = "https://api.open-meteo.com/v1/forecast"
     params = {
@@ -357,6 +421,75 @@ def git_diff_summary(repo_path: Optional[str] = None, max_lines: int = 120) -> d
         "status": status_lines[:max_lines],
         "diffStat": summary_lines[:max_lines],
         "hasChanges": bool(status_lines or summary_lines),
+    }
+
+
+@mcp.tool()
+def git_changed_files(repo_path: Optional[str] = None, limit: int = 200) -> dict:
+    """Returns changed and untracked files for the APIClient iOS project."""
+    log_tool("git_changed_files", {"repo_path": repo_path, "limit": limit})
+    if limit <= 0:
+        raise ValueError("limit must be > 0")
+
+    repo = resolve_repo_path(repo_path)
+    branch = run_git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    entries = git_status_entries(repo)
+    truncated_entries = entries[:limit]
+
+    return {
+        "repoPath": str(repo),
+        "branch": branch,
+        "count": len(entries),
+        "files": truncated_entries,
+        "paths": [entry["path"] for entry in truncated_entries],
+        "truncated": len(entries) > limit,
+        "hasChanges": bool(entries),
+    }
+
+
+@mcp.tool()
+def git_diff(repo_path: Optional[str] = None, max_chars: int = 40000) -> dict:
+    """Returns the current git diff for the APIClient iOS project."""
+    log_tool("git_diff", {"repo_path": repo_path, "max_chars": max_chars})
+    if max_chars <= 0:
+        raise ValueError("max_chars must be > 0")
+
+    repo = resolve_repo_path(repo_path)
+    branch = run_git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    diff_text = run_git_allow_failure(repo, "diff", "--no-ext-diff", "--minimal", "HEAD", "--")
+    entries = git_status_entries(repo)
+    untracked = [entry["path"] for entry in entries if "?" in entry["status"]]
+    truncated = len(diff_text) > max_chars
+
+    return {
+        "repoPath": str(repo),
+        "branch": branch,
+        "diff": diff_text[:max_chars],
+        "truncated": truncated,
+        "changedFiles": [entry["path"] for entry in entries],
+        "untrackedFiles": untracked,
+        "hasChanges": bool(diff_text.strip() or entries),
+    }
+
+
+@mcp.tool()
+def read_project_file(repo_path: Optional[str] = None, path: str = "", max_chars: int = 12000) -> dict:
+    """Reads a text file from the pinned APIClient repository."""
+    log_tool("read_project_file", {"repo_path": repo_path, "path": path, "max_chars": max_chars})
+    if max_chars <= 0:
+        raise ValueError("max_chars must be > 0")
+
+    repo = resolve_repo_path(repo_path)
+    file_path = safe_repo_relative_path(repo, path)
+    content = read_text_file(file_path)
+    truncated = len(content) > max_chars
+
+    return {
+        "repoPath": str(repo),
+        "path": path,
+        "size": len(content),
+        "content": content[:max_chars],
+        "truncated": truncated,
     }
 
 

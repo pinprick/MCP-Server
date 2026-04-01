@@ -18,6 +18,12 @@
   Возвращает список tracked-файлов репозитория `APIClient`.
 - `git_diff_summary`
   Возвращает краткий `git status --short` и `git diff --stat` для `APIClient`.
+- `git_changed_files`
+  Возвращает список изменённых и untracked файлов с git-статусами.
+- `git_diff`
+  Возвращает текущий diff относительно `HEAD` для tracked changes и список untracked файлов.
+- `read_project_file`
+  Читает текстовый файл из pinned-репозитория `APIClient`.
 
 Важно: эти tools намеренно закреплены только за iOS-проектом `APIClient` и не работают по `rag` или `mcp-demo`.
 
@@ -44,17 +50,22 @@ http://127.0.0.1:8000/mcp
 - `tools/call` для `current_git_branch`
 - `tools/call` для `list_project_files`
 - `tools/call` для `git_diff_summary`
+- `tools/call` для `git_changed_files`
+- `tools/call` для `git_diff`
+- `tools/call` для `read_project_file`
 
 ## Проверка через Python
 
 ```bash
 cd /Users/pinprick/Documents/projects/AIChallenge/mcp-demo
 uv run python - <<'PY'
-from server import current_git_branch, list_project_files, git_diff_summary
+from server import current_git_branch, list_project_files, git_diff_summary, git_changed_files, git_diff
 
 print(current_git_branch())
 print(list_project_files(limit=5))
 print(git_diff_summary(max_lines=10))
+print(git_changed_files(limit=10))
+print(git_diff(max_chars=1000))
 PY
 ```
 
