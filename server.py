@@ -15,6 +15,8 @@ import uvicorn
 import argparse
 import subprocess
 
+from fake_crm import FakeCRMRepository
+
 mcp = FastMCP("demo-server")
 
 DB_PATH = "scheduler.db"
@@ -22,6 +24,8 @@ POLL_INTERVAL_SECONDS = 5
 OUTPUTS_DIR = Path("outputs")
 WORKSPACE_ROOT = Path(__file__).resolve().parents[1]
 IOS_PROJECT_REPO = WORKSPACE_ROOT / "APIClient"
+FAKE_CRM_DIR = Path(__file__).resolve().parent / "mock_data"
+fake_crm_repository = FakeCRMRepository(FAKE_CRM_DIR)
 
 
 # =========================
@@ -198,6 +202,13 @@ def read_text_file(file_path: Path) -> str:
     if b"\x00" in data:
         raise ValueError("binary files are not supported")
     return data.decode("utf-8", errors="replace")
+
+
+def ensure_non_empty_id(value: str, field_name: str) -> str:
+    trimmed = normalize_whitespace(value)
+    if not trimmed:
+        raise ValueError(f"{field_name} must not be empty")
+    return trimmed
 
 
 def fetch_weather(latitude: float, longitude: float) -> dict:
@@ -490,6 +501,104 @@ def read_project_file(repo_path: Optional[str] = None, path: str = "", max_chars
         "size": len(content),
         "content": content[:max_chars],
         "truncated": truncated,
+    }
+
+
+# =========================
+# Fake CRM tools
+# =========================
+
+@mcp.tool()
+def get_user_by_id(user_id: str) -> dict:
+    """Returns a fake CRM user by ID from local JSON files."""
+    user_id = ensure_non_empty_id(user_id, "user_id")
+    log_tool("get_user_by_id", {"user_id": user_id})
+
+    user = fake_crm_repository.get_user_by_id(user_id)
+    if user is None:
+        return {
+            "found": False,
+            "userId": user_id,
+            "message": f"User '{user_id}' was not found in fake CRM.",
+            "user": None,
+        }
+
+    return {
+        "found": True,
+        "userId": user_id,
+        "message": f"Loaded user '{user_id}' from fake CRM.",
+        "user": {
+            "id": user.id,
+            "name": user.name,
+            "email": user.email,
+            "platform": user.platform,
+            "appVersion": user.appVersion,
+            "plan": user.plan,
+            "accountStatus": user.accountStatus,
+        },
+    }
+
+
+@mcp.tool()
+def get_ticket_by_id(ticket_id: str) -> dict:
+    """Returns a fake CRM ticket by ID from local JSON files."""
+    ticket_id = ensure_non_empty_id(ticket_id, "ticket_id")
+    log_tool("get_ticket_by_id", {"ticket_id": ticket_id})
+
+    ticket = fake_crm_repository.get_ticket_by_id(ticket_id)
+    if ticket is None:
+        return {
+            "found": False,
+            "ticketId": ticket_id,
+            "message": f"Ticket '{ticket_id}' was not found in fake CRM.",
+            "ticket": None,
+        }
+
+    return {
+        "found": True,
+        "ticketId": ticket_id,
+        "message": f"Loaded ticket '{ticket_id}' from fake CRM.",
+        "ticket": {
+            "id": ticket.id,
+            "userId": ticket.userId,
+            "title": ticket.title,
+            "text": ticket.text,
+            "status": ticket.status,
+            "category": ticket.category,
+            "priority": ticket.priority,
+        },
+    }
+
+
+@mcp.tool()
+def get_support_context(user_id: str, ticket_id: str) -> dict:
+    """Returns combined fake CRM support context for a user and ticket."""
+    user_id = ensure_non_empty_id(user_id, "user_id")
+    ticket_id = ensure_non_empty_id(ticket_id, "ticket_id")
+    log_tool("get_support_context", {"user_id": user_id, "ticket_id": ticket_id})
+
+    context = fake_crm_repository.get_support_context(user_id, ticket_id)
+    message_parts: list[str] = []
+
+    if context["user"] is None:
+        message_parts.append(f"user '{user_id}' not found")
+    if context["ticket"] is None:
+        message_parts.append(f"ticket '{ticket_id}' not found")
+
+    ticket_matches_user = context["consistency"]["ticketMatchesUser"]
+    if ticket_matches_user is True:
+        message_parts.append("ticket matches user")
+    elif ticket_matches_user is False:
+        message_parts.append("ticket does not belong to requested user")
+
+    if not message_parts:
+        message_parts.append("support context loaded")
+
+    return {
+        "requestedUserId": user_id,
+        "requestedTicketId": ticket_id,
+        "message": "; ".join(message_parts),
+        **context,
     }
 
 

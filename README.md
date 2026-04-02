@@ -7,6 +7,29 @@
 - demo-tools для поиска/суммаризации/сохранения в файл
 - scheduler/weather tools
 - project-context tools для iOS-проекта `APIClient`
+- fake CRM tools для support demo на локальных JSON-файлах
+
+## Fake CRM tools
+
+Локальные demo-данные лежат в:
+
+- `mcp-demo/mock_data/users.json`
+- `mcp-demo/mock_data/tickets.json`
+
+Сейчас доступны:
+
+- `get_user_by_id`
+- `get_ticket_by_id`
+- `get_support_context`
+
+`get_support_context` возвращает агрегированный ответ:
+
+- `user`
+- `ticket`
+- `consistency.ticketMatchesUser`
+- `warnings`
+
+Это нужно для demo-сценария “Ассистент поддержки пользователей” в iOS-приложении.
 
 ## Project-context tools
 
