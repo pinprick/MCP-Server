@@ -1,0 +1,38 @@
+[
+  {
+    "id": "t1",
+    "userId": "u1",
+    "title": "Cannot sign in",
+    "text": "The app says my credentials are correct, but access is denied every time I try to log in.",
+    "status": "open",
+    "category": "authentication",
+    "priority": "high"
+  },
+  {
+    "id": "t2",
+    "userId": "u2",
+    "title": "App crashes during login",
+    "text": "After entering the code from SMS, the app closes on Android 12. This started after a long time without updates.",
+    "status": "investigating",
+    "category": "mobile_app",
+    "priority": "medium"
+  },
+  {
+    "id": "t3",
+    "userId": "u3",
+    "title": "Export feature is missing",
+    "text": "I cannot find PDF export in the app, but the help center mentions exports.",
+    "status": "open",
+    "category": "feature_access",
+    "priority": "medium"
+  },
+  {
+    "id": "t4",
+    "userId": "u4",
+    "title": "Payment was charged but workspace is locked",
+    "text": "Our card was charged this week, but billing page still shows an overdue warning and premium features are disabled.",
+    "status": "pending_customer",
+    "category": "billing",
+    "priority": "high"
+  }
+]

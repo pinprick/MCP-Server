@@ -6,6 +6,9 @@ import threading
 import time
 import uuid
 import re
+import os
+import fnmatch
+import difflib
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -24,8 +27,37 @@ POLL_INTERVAL_SECONDS = 5
 OUTPUTS_DIR = Path("outputs")
 WORKSPACE_ROOT = Path(__file__).resolve().parents[1]
 IOS_PROJECT_REPO = WORKSPACE_ROOT / "APIClient"
+DEFAULT_PROJECT_ROOT = Path(os.environ.get("MCP_PROJECT_ROOT", IOS_PROJECT_REPO)).resolve()
 FAKE_CRM_DIR = Path(__file__).resolve().parent / "mock_data"
 fake_crm_repository = FakeCRMRepository(FAKE_CRM_DIR)
+IGNORED_DIRECTORY_NAMES = {
+    ".git",
+    "build",
+    "Build",
+    "DerivedData",
+    ".deriveddata",
+    ".build",
+    "Pods",
+    "index",
+    "outputs",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+}
+DEFAULT_FILE_TOOL_EXTENSIONS = [
+    ".swift",
+    ".md",
+    ".markdown",
+    ".txt",
+    ".json",
+    ".yml",
+    ".yaml",
+    ".plist",
+]
+MAX_FILE_READ_CHARS = 12000
+MAX_LIST_FILES_RESULTS = 2000
+MAX_SEARCH_RESULTS = 200
+MAX_DIFF_LINES = 240
 
 
 # =========================
@@ -124,10 +156,20 @@ def resolve_repo_path(repo_path: Optional[str] = None) -> Path:
     if repo_path:
         raise ValueError("This MCP server is pinned to the APIClient iOS project and does not accept repo_path.")
 
-    if (IOS_PROJECT_REPO / ".git").exists():
-        return IOS_PROJECT_REPO
+    repo_root = DEFAULT_PROJECT_ROOT
+    if (repo_root / ".git").exists():
+        return repo_root
 
-    raise ValueError(f"Git repository for APIClient not found at {IOS_PROJECT_REPO}")
+    raise ValueError(f"Git repository for APIClient not found at {repo_root}")
+
+
+def resolve_project_root() -> Path:
+    root = DEFAULT_PROJECT_ROOT.resolve()
+    if not root.exists():
+        raise ValueError(f"Configured project root does not exist: {root}")
+    if not root.is_dir():
+        raise ValueError(f"Configured project root is not a directory: {root}")
+    return root
 
 
 def run_git(repo_path: Path, *args: str) -> str:
@@ -195,6 +237,195 @@ def safe_repo_relative_path(repo_path: Path, relative_path: str) -> Path:
         raise ValueError(f"path is not a file: {trimmed}")
 
     return candidate
+
+
+def normalize_relative_path(path: Optional[str]) -> str:
+    if path is None:
+        return "."
+    trimmed = path.strip()
+    return trimmed or "."
+
+
+def resolve_project_path(
+    project_root: Path,
+    relative_path: Optional[str],
+    *,
+    must_exist: bool,
+    allow_directory: bool,
+) -> tuple[Path, str]:
+    normalized_relative_path = normalize_relative_path(relative_path)
+    candidate = (project_root / normalized_relative_path).resolve()
+    root = project_root.resolve()
+
+    try:
+        relative_to_root = candidate.relative_to(root)
+    except ValueError as exc:
+        raise ValueError("path must stay within the configured project root") from exc
+
+    relative_string = str(relative_to_root) if str(relative_to_root) else "."
+
+    if must_exist and not candidate.exists():
+        raise ValueError(f"path not found: {relative_string}")
+    if not allow_directory and candidate.exists() and not candidate.is_file():
+        raise ValueError(f"path is not a file: {relative_string}")
+    if allow_directory and candidate.exists() and not candidate.is_dir():
+        raise ValueError(f"path is not a directory: {relative_string}")
+
+    return candidate, relative_string
+
+
+def normalized_extension_set(extensions: Optional[list[str]]) -> set[str]:
+    if not extensions:
+        return set()
+    values: set[str] = set()
+    for item in extensions:
+        trimmed = normalize_whitespace(item or "")
+        if not trimmed:
+            continue
+        values.add(trimmed if trimmed.startswith(".") else f".{trimmed}")
+    return values
+
+
+def normalized_patterns(patterns: Optional[list[str]]) -> list[str]:
+    if not patterns:
+        return []
+    return [normalize_whitespace(item) for item in patterns if normalize_whitespace(item)]
+
+
+def is_ignored_path(relative_path: Path, exclude_patterns: list[str]) -> bool:
+    parts = relative_path.parts
+    if any(part in IGNORED_DIRECTORY_NAMES for part in parts[:-1]):
+        return True
+    relative_string = relative_path.as_posix()
+    return any(fnmatch.fnmatch(relative_string, pattern) for pattern in exclude_patterns)
+
+
+def matches_include_patterns(relative_path: Path, include_patterns: list[str]) -> bool:
+    if not include_patterns:
+        return True
+    relative_string = relative_path.as_posix()
+    return any(fnmatch.fnmatch(relative_string, pattern) for pattern in include_patterns)
+
+
+def collect_project_files(
+    project_root: Path,
+    relative_path: Optional[str] = None,
+    *,
+    recursive: bool = True,
+    extensions: Optional[list[str]] = None,
+    include_patterns: Optional[list[str]] = None,
+    exclude_patterns: Optional[list[str]] = None,
+    limit: int = MAX_LIST_FILES_RESULTS,
+) -> list[str]:
+    if limit <= 0:
+        raise ValueError("limit must be > 0")
+    if limit > MAX_LIST_FILES_RESULTS:
+        raise ValueError(f"limit must be <= {MAX_LIST_FILES_RESULTS}")
+
+    base_path, base_relative = resolve_project_path(
+        project_root,
+        relative_path,
+        must_exist=True,
+        allow_directory=True,
+    )
+    extension_set = normalized_extension_set(extensions)
+    include = normalized_patterns(include_patterns)
+    exclude = normalized_patterns(exclude_patterns)
+    files: list[str] = []
+
+    if base_path == project_root:
+        base_display_prefix = ""
+    elif base_relative == ".":
+        base_display_prefix = ""
+    else:
+        base_display_prefix = f"{base_relative}/"
+
+    def append_file(candidate: Path) -> None:
+        relative_file_path = candidate.relative_to(base_path)
+        if base_display_prefix:
+            project_relative = Path(base_display_prefix) / relative_file_path
+        else:
+            project_relative = relative_file_path
+
+        if is_ignored_path(project_relative, exclude):
+            return
+        if extension_set and candidate.suffix not in extension_set:
+            return
+        if not matches_include_patterns(project_relative, include):
+            return
+
+        files.append(project_relative.as_posix())
+
+    if recursive:
+        for current_root, dir_names, file_names in os.walk(base_path):
+            current_root_path = Path(current_root)
+            relative_root = current_root_path.relative_to(base_path)
+            if base_display_prefix:
+                project_relative_root = Path(base_display_prefix) / relative_root
+            else:
+                project_relative_root = relative_root
+
+            filtered_dir_names: list[str] = []
+            for dir_name in dir_names:
+                candidate_relative = project_relative_root / dir_name
+                if dir_name in IGNORED_DIRECTORY_NAMES or is_ignored_path(candidate_relative, exclude):
+                    continue
+                filtered_dir_names.append(dir_name)
+            dir_names[:] = filtered_dir_names
+
+            for file_name in sorted(file_names):
+                append_file(current_root_path / file_name)
+                if len(files) >= limit:
+                    return files
+    else:
+        for child in sorted(base_path.iterdir(), key=lambda item: item.name):
+            if not child.is_file():
+                continue
+            append_file(child)
+            if len(files) >= limit:
+                return files
+
+    return files
+
+
+def read_text_file_limited(file_path: Path, max_chars: int = MAX_FILE_READ_CHARS) -> tuple[str, bool]:
+    if max_chars <= 0:
+        raise ValueError("max_chars must be > 0")
+
+    content = read_text_file(file_path)
+    truncated = len(content) > max_chars
+    return content[:max_chars], truncated
+
+
+def generate_unified_diff(path: str, old_text: str, new_text: str, max_lines: int = MAX_DIFF_LINES) -> tuple[list[str], bool]:
+    if max_lines <= 0:
+        raise ValueError("max_lines must be > 0")
+
+    diff_lines = list(
+        difflib.unified_diff(
+            old_text.splitlines(),
+            new_text.splitlines(),
+            fromfile=f"a/{path}",
+            tofile=f"b/{path}",
+            lineterm="",
+        )
+    )
+    truncated = len(diff_lines) > max_lines
+    return diff_lines[:max_lines], truncated
+
+
+def search_match_kind(line: str, query: str) -> str:
+    normalized_line = line.strip().lower()
+    normalized_query = query.lower()
+    if normalized_line.startswith("import ") or normalized_line.startswith("@import "):
+        return "import"
+    if "protocol " in normalized_line or "class " in normalized_line or "struct " in normalized_line:
+        return "declaration"
+    if normalized_query in normalized_line and "(" in normalized_line and ")" in normalized_line:
+        return "call"
+    if "=" in normalized_line:
+        return "assignment"
+    return "reference"
 
 
 def read_text_file(file_path: Path) -> str:
@@ -501,6 +732,248 @@ def read_project_file(repo_path: Optional[str] = None, path: str = "", max_chars
         "size": len(content),
         "content": content[:max_chars],
         "truncated": truncated,
+    }
+
+
+@mcp.tool()
+def list_files(
+    path: str = ".",
+    recursive: bool = True,
+    extensions: Optional[list[str]] = None,
+    include_patterns: Optional[list[str]] = None,
+    exclude_patterns: Optional[list[str]] = None,
+    limit: int = 500,
+) -> dict:
+    """Lists files inside the configured project root with safe path validation."""
+    log_tool(
+        "list_files",
+        {
+            "path": path,
+            "recursive": recursive,
+            "extensions": extensions,
+            "include_patterns": include_patterns,
+            "exclude_patterns": exclude_patterns,
+            "limit": limit,
+        },
+    )
+    project_root = resolve_project_root()
+    files = collect_project_files(
+        project_root,
+        path,
+        recursive=recursive,
+        extensions=extensions,
+        include_patterns=include_patterns,
+        exclude_patterns=exclude_patterns,
+        limit=limit,
+    )
+
+    return {
+        "projectRoot": str(project_root),
+        "path": normalize_relative_path(path),
+        "recursive": recursive,
+        "extensions": extensions or [],
+        "count": len(files),
+        "files": files,
+        "ignoredDirectories": sorted(IGNORED_DIRECTORY_NAMES),
+        "truncated": len(files) >= limit,
+    }
+
+
+@mcp.tool()
+def read_file(path: str, max_chars: int = MAX_FILE_READ_CHARS) -> dict:
+    """Reads a text file from the configured project root."""
+    log_tool("read_file", {"path": path, "max_chars": max_chars})
+    project_root = resolve_project_root()
+    file_path, normalized_path = resolve_project_path(
+        project_root,
+        path,
+        must_exist=True,
+        allow_directory=False,
+    )
+    content, truncated = read_text_file_limited(file_path, max_chars=max_chars)
+
+    return {
+        "projectRoot": str(project_root),
+        "path": normalized_path,
+        "size": file_path.stat().st_size,
+        "content": content,
+        "truncated": truncated,
+    }
+
+
+@mcp.tool()
+def search_in_files(
+    query: str,
+    path: str = ".",
+    extensions: Optional[list[str]] = None,
+    include_patterns: Optional[list[str]] = None,
+    exclude_patterns: Optional[list[str]] = None,
+    max_results: int = 80,
+    max_chars_per_snippet: int = 240,
+) -> dict:
+    """Searches a query across multiple project files and returns file/line/snippet matches."""
+    log_tool(
+        "search_in_files",
+        {
+            "query": query,
+            "path": path,
+            "extensions": extensions,
+            "include_patterns": include_patterns,
+            "exclude_patterns": exclude_patterns,
+            "max_results": max_results,
+            "max_chars_per_snippet": max_chars_per_snippet,
+        },
+    )
+    query = normalize_whitespace(query)
+    if not query:
+        raise ValueError("query must not be empty")
+    if max_results <= 0:
+        raise ValueError("max_results must be > 0")
+    if max_results > MAX_SEARCH_RESULTS:
+        raise ValueError(f"max_results must be <= {MAX_SEARCH_RESULTS}")
+    if max_chars_per_snippet <= 0:
+        raise ValueError("max_chars_per_snippet must be > 0")
+
+    project_root = resolve_project_root()
+    files = collect_project_files(
+        project_root,
+        path,
+        recursive=True,
+        extensions=extensions,
+        include_patterns=include_patterns,
+        exclude_patterns=exclude_patterns,
+        limit=MAX_LIST_FILES_RESULTS,
+    )
+
+    results: list[dict] = []
+    lowered_query = query.lower()
+
+    for relative_path in files:
+        file_path, _ = resolve_project_path(
+            project_root,
+            relative_path,
+            must_exist=True,
+            allow_directory=False,
+        )
+
+        try:
+            content = read_text_file(file_path)
+        except ValueError:
+            continue
+
+        for line_number, line in enumerate(content.splitlines(), start=1):
+            if lowered_query not in line.lower():
+                continue
+
+            snippet = line.strip()
+            if len(snippet) > max_chars_per_snippet:
+                snippet = snippet[:max_chars_per_snippet] + "..."
+
+            results.append(
+                {
+                    "path": relative_path,
+                    "line": line_number,
+                    "snippet": snippet,
+                    "matchKind": search_match_kind(line, query),
+                }
+            )
+            if len(results) >= max_results:
+                return {
+                    "projectRoot": str(project_root),
+                    "query": query,
+                    "searchedFiles": len(files),
+                    "matchCount": len(results),
+                    "truncated": True,
+                    "matches": results,
+                }
+
+    return {
+        "projectRoot": str(project_root),
+        "query": query,
+        "searchedFiles": len(files),
+        "matchCount": len(results),
+        "truncated": False,
+        "matches": results,
+    }
+
+
+@mcp.tool()
+def generate_diff(path: str, new_content: str, max_lines: int = MAX_DIFF_LINES) -> dict:
+    """Generates a unified diff for a file inside the configured project root without writing it."""
+    log_tool("generate_diff", {"path": path, "max_lines": max_lines})
+    project_root = resolve_project_root()
+    file_path, normalized_path = resolve_project_path(
+        project_root,
+        path,
+        must_exist=False,
+        allow_directory=False,
+    )
+    old_content = ""
+    existed_before = file_path.exists()
+    if existed_before:
+        old_content = read_text_file(file_path)
+
+    diff_lines, truncated = generate_unified_diff(
+        normalized_path,
+        old_content,
+        new_content,
+        max_lines=max_lines,
+    )
+
+    return {
+        "projectRoot": str(project_root),
+        "path": normalized_path,
+        "existedBefore": existed_before,
+        "changed": old_content != new_content,
+        "diff": "\n".join(diff_lines),
+        "truncated": truncated,
+    }
+
+
+@mcp.tool()
+def write_file(path: str, content: str, max_diff_lines: int = MAX_DIFF_LINES) -> dict:
+    """Creates or overwrites a file inside the configured project root and returns a diff summary."""
+    log_tool("write_file", {"path": path, "content_length": len(content), "max_diff_lines": max_diff_lines})
+    project_root = resolve_project_root()
+    file_path, normalized_path = resolve_project_path(
+        project_root,
+        path,
+        must_exist=False,
+        allow_directory=False,
+    )
+
+    old_content = ""
+    existed_before = file_path.exists()
+    if existed_before:
+        old_content = read_text_file(file_path)
+
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+    file_path.write_text(content, encoding="utf-8")
+
+    diff_lines, diff_truncated = generate_unified_diff(
+        normalized_path,
+        old_content,
+        content,
+        max_lines=max_diff_lines,
+    )
+
+    change_type = "unchanged"
+    if not existed_before:
+        change_type = "created"
+    elif old_content != content:
+        change_type = "updated"
+
+    return {
+        "projectRoot": str(project_root),
+        "path": normalized_path,
+        "changeType": change_type,
+        "existedBefore": existed_before,
+        "bytesWritten": len(content.encode("utf-8")),
+        "changed": old_content != content,
+        "oldLineCount": len(old_content.splitlines()),
+        "newLineCount": len(content.splitlines()),
+        "diff": "\n".join(diff_lines),
+        "diffTruncated": diff_truncated,
     }
 
 
@@ -971,10 +1444,17 @@ if __name__ == "__main__":
         "--name",
         default="mcp-server",
     )
+    parser.add_argument(
+        "--project-root",
+        default=str(DEFAULT_PROJECT_ROOT),
+        help="Project root used by file tools and git-backed project tools",
+    )
 
     args = parser.parse_args()
+    DEFAULT_PROJECT_ROOT = Path(args.project_root).expanduser().resolve()
 
     print(f"[{args.name}] starting on {args.host}:{args.port}")
+    print(f"[{args.name}] project root: {DEFAULT_PROJECT_ROOT}")
 
     uvicorn.run(
         mcp.streamable_http_app(),

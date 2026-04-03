@@ -1,0 +1,38 @@
+[
+  {
+    "id": "u1",
+    "name": "Alice Johnson",
+    "email": "alice.johnson@example.com",
+    "platform": "iOS",
+    "appVersion": "2.8.1",
+    "plan": "pro",
+    "accountStatus": "blocked"
+  },
+  {
+    "id": "u2",
+    "name": "Brian Lee",
+    "email": "brian.lee@example.com",
+    "platform": "Android",
+    "appVersion": "1.9.0",
+    "plan": "pro",
+    "accountStatus": "active"
+  },
+  {
+    "id": "u3",
+    "name": "Carla Mendes",
+    "email": "carla.mendes@example.com",
+    "platform": "iOS",
+    "appVersion": "2.10.0",
+    "plan": "free",
+    "accountStatus": "active"
+  },
+  {
+    "id": "u4",
+    "name": "David Kim",
+    "email": "david.kim@example.com",
+    "platform": "Web",
+    "appVersion": "2026.03",
+    "plan": "business",
+    "accountStatus": "past_due"
+  }
+]
